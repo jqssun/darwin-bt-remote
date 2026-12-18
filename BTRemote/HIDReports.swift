@@ -18,6 +18,28 @@ struct MouseReport: Sendable, Equatable {
     }
 }
 
+extension MouseReport {
+    init?(_ data: Data) {
+        guard data.count == 4 else { return nil }
+        let bytes = [UInt8](data)
+        self.init(
+            buttons: MouseButtons(rawValue: bytes[0]),
+            dX: Int8(bitPattern: bytes[1]),
+            dY: Int8(bitPattern: bytes[2]),
+            wheel: Int8(bitPattern: bytes[3])
+        )
+    }
+
+    /// one report with the motion of both; nil when buttons differ or a sum leaves -127...127
+    func merging(_ next: MouseReport?) -> MouseReport? {
+        guard let next, next.buttons == buttons else { return nil }
+        let range = -127 ... 127
+        let dX = Int(dX) + Int(next.dX), dY = Int(dY) + Int(next.dY), wheel = Int(wheel) + Int(next.wheel)
+        guard range.contains(dX), range.contains(dY), range.contains(wheel) else { return nil }
+        return MouseReport(buttons: buttons, dX: Int8(dX), dY: Int8(dY), wheel: Int8(wheel))
+    }
+}
+
 struct MouseButtons: OptionSet, Sendable, Equatable {
     let rawValue: UInt8
     static let left = MouseButtons(rawValue: 1 << 0)

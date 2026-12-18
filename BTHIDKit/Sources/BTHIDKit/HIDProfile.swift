@@ -8,6 +8,8 @@ public protocol HIDProfile: AnyObject {
     func feature(_ id: UInt8) -> Data?
     func output(_ id: UInt8, _ data: Data)
     func battery(_ level: UInt8)
+    /// merge `next` into a report of the same ID still waiting for the link; nil keeps both
+    func coalesce(_ id: UInt8, _ queued: Data, _ next: Data) -> Data?
 }
 
 public extension HIDProfile {
@@ -19,6 +21,9 @@ public extension HIDProfile {
 
     func output(_ id: UInt8, _ data: Data) {}
     func battery(_ level: UInt8) {}
+    func coalesce(_ id: UInt8, _ queued: Data, _ next: Data) -> Data? {
+        nil
+    }
 }
 
 public struct HIDIdentity {

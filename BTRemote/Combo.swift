@@ -53,6 +53,12 @@ final class Combo: ObservableObject, HIDProfile {
         keyboardLEDs = KeyboardLEDs(byte: byte)
     }
 
+    /// relative motion queued behind a slow link is summed instead of replayed late
+    func coalesce(_ id: UInt8, _ queued: Data, _ next: Data) -> Data? {
+        guard id == ReportID.mouse.rawValue else { return nil }
+        return MouseReport(queued)?.merging(MouseReport(next))?.data
+    }
+
     private static var sdp: [String: Any] {
         [
             "0005 - BrowseGroupList": [
