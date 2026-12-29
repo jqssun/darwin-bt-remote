@@ -36,6 +36,16 @@
         /// SET_IDLE rate not enforced
         private var idleRate: UInt8 = 0
 
+        /// interrupt writes handed to IOBluetooth but not yet completed
+        private var writesInFlight = 0
+        private var lastWriteProgress = Date.distantPast
+        /// reports waiting for the link; adjacent ones are merged via `profile.coalesce`
+        private var pendingReports: [(id: UInt8, payload: Data)] = []
+        /// one write on air plus one queued in the controller keeps the link busy without building a backlog
+        private static let maxWritesInFlight = 2
+        /// a completion that never arrives must not stall input forever
+        private static let writeStallTimeout: TimeInterval = 0.5
+
         private let defaults: UserDefaults = .standard
 
         public enum ControllerState: Equatable {
@@ -223,6 +233,7 @@
             interruptChannel?.close()
             controlChannel = nil
             interruptChannel = nil
+            _resetWriteQueue()
             device?.closeConnection()
             device = nil
             connectedAddress = nil
@@ -273,20 +284,58 @@
 
         private func _sendInputReport(_ reportID: UInt8, payload: Data) {
             lastReports[reportID] = payload
-            guard let interruptChannel else { return }
+            guard interruptChannel != nil else { return }
+            if writesInFlight >= Self.maxWritesInFlight,
+               Date().timeIntervalSince(lastWriteProgress) > Self.writeStallTimeout
+            {
+                log.error("interrupt writes stalled, resetting \(self.writesInFlight, privacy: .public) in flight")
+                writesInFlight = 0
+            }
+            // reports go out in order; a new one only merges into the newest queued report
+            if let last = pendingReports.last, last.id == reportID,
+               let merged = profile.coalesce(reportID, last.payload, payload)
+            {
+                pendingReports[pendingReports.count - 1].payload = merged
+            } else {
+                pendingReports.append((reportID, payload))
+            }
+            _drainPendingReports()
+        }
+
+        private func _drainPendingReports() {
+            while writesInFlight < Self.maxWritesInFlight, !pendingReports.isEmpty {
+                let next = pendingReports.removeFirst()
+                guard _writeInterrupt(next.id, payload: next.payload) else { return }
+            }
+        }
+
+        private func _resetWriteQueue() {
+            pendingReports.removeAll()
+            writesInFlight = 0
+        }
+
+        @discardableResult
+        private func _writeInterrupt(_ reportID: UInt8, payload: Data) -> Bool {
+            guard let interruptChannel else { return false }
             var buffer = Data(capacity: 2 + payload.count)
             buffer.append(0xA1)
             buffer.append(reportID)
             buffer.append(payload)
             let length = UInt16(buffer.count)
+            var status = kIOReturnError
             buffer.withUnsafeMutableBytes { raw in
                 guard let base = raw.baseAddress else { return }
-                let status = interruptChannel.writeAsync(base, length: length, refcon: nil)
-                if status != kIOReturnSuccess {
-                    lastError = L10n.ErrorMessage.writeFailed(Self._ioReturnCode(status))
-                    log.error("writeAsync interrupt failed \(Self._ioReturnCode(status), privacy: .public)")
-                }
+                status = interruptChannel.writeAsync(base, length: length, refcon: nil)
             }
+            guard status == kIOReturnSuccess else {
+                lastError = L10n.ErrorMessage.writeFailed(Self._ioReturnCode(status))
+                log.error("writeAsync interrupt failed \(Self._ioReturnCode(status), privacy: .public)")
+                // the report is dropped like before; keep draining the rest
+                return true
+            }
+            if writesInFlight == 0 { lastWriteProgress = Date() }
+            writesInFlight += 1
+            return true
         }
 
         fileprivate nonisolated static func _ioReturnCode(_ code: IOReturn) -> String {
@@ -303,7 +352,10 @@
 
         public func l2capChannelClosed(_ channel: IOBluetoothL2CAPChannel!) {
             if channel === controlChannel { controlChannel = nil }
-            if channel === interruptChannel { interruptChannel = nil }
+            if channel === interruptChannel {
+                interruptChannel = nil
+                _resetWriteQueue()
+            }
             if controlChannel == nil, interruptChannel == nil {
                 profile.disconnect()
                 isReady = false
@@ -330,6 +382,10 @@
             if error != kIOReturnSuccess {
                 log.error("writeComplete error: \(Self._ioReturnCode(error), privacy: .public)")
             }
+            guard channel === interruptChannel else { return }
+            writesInFlight = max(0, writesInFlight - 1)
+            lastWriteProgress = Date()
+            _drainPendingReports()
         }
 
         private func _handleHostMessage(on channel: IOBluetoothL2CAPChannel, bytes: Data) {
