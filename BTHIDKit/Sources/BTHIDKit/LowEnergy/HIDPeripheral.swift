@@ -48,7 +48,7 @@ public final class HIDPeripheral: NSObject, ObservableObject {
     /// replayed on reads + new subscriptions
     private var cachedReports: [UInt8: Data]
 
-    private var pendingBroadcast: (Data, CBMutableCharacteristic)?
+    private var pendingReports = PendingReports<CBMutableCharacteristic>()
 
     public init(profile: any HIDProfile) {
         self.profile = profile
@@ -92,8 +92,7 @@ public final class HIDPeripheral: NSObject, ObservableObject {
         pManager = nil
         isAdvertising = false
         isHIDServiceAdded = false
-        isReadyToSendNotification = true
-        pendingBroadcast = nil
+        _resetSendQueue()
         batteryServiceObj = nil
         deviceInfoServiceObj = nil
         hidServiceObj = nil
@@ -347,28 +346,31 @@ public final class HIDPeripheral: NSObject, ObservableObject {
         guard let pManager else { return false }
         let recipients = activeRecipients()
         guard !recipients.isEmpty else { return false }
-        if !isReadyToSendNotification {
-            pendingBroadcast = (data, char)
-            return false
+        if isReadyToSendNotification, pManager.updateValue(data, for: char, onSubscribedCentrals: recipients) {
+            return true
         }
-        let accepted = pManager.updateValue(data, for: char, onSubscribedCentrals: recipients)
-        if !accepted {
-            isReadyToSendNotification = false
-            pendingBroadcast = (data, char)
+        isReadyToSendNotification = false
+        let id = charsByReport.first { $0.value === char }?.key.id
+        pendingReports.append(data, for: char) { queued, next in
+            id.flatMap { profile.coalesce($0, queued, next) }
         }
-        return accepted
+        return false
     }
 
-    private func drainPendingBroadcast() {
-        guard let (data, char) = pendingBroadcast, let pManager else { return }
-        pendingBroadcast = nil
+    private func drainPendingReports() {
         let recipients = activeRecipients()
-        guard !recipients.isEmpty else { return }
-        let accepted = pManager.updateValue(data, for: char, onSubscribedCentrals: recipients)
-        if !accepted {
-            isReadyToSendNotification = false
-            pendingBroadcast = (data, char)
+        guard let pManager, !recipients.isEmpty else {
+            pendingReports.removeAll()
+            return
         }
+        isReadyToSendNotification = pendingReports.drain {
+            pManager.updateValue($0, for: $1, onSubscribedCentrals: recipients)
+        }
+    }
+
+    private func _resetSendQueue() {
+        isReadyToSendNotification = true
+        pendingReports.removeAll()
     }
 
     private func _trace(_ message: @autoclosure () -> String) {
@@ -502,12 +504,15 @@ extension HIDPeripheral: @preconcurrency CBPeripheralManagerDelegate {
         } else {
             subscribedCentrals[central.identifier] = chars
         }
-        if subscribedCentrals.isEmpty { profile.disconnect() }
+        if subscribedCentrals.isEmpty {
+            _resetSendQueue()
+            profile.disconnect()
+        }
     }
 
     public func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
         isReadyToSendNotification = true
-        drainPendingBroadcast()
+        drainPendingReports()
     }
 
     public func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
