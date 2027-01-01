@@ -16,18 +16,20 @@
         private var pressedMouseButtons: MouseButtons = []
         private var modifiers: KeyboardModifiers = []
         private var cursorHidden = false
+        private var pacer: MotionPacer?
 
         private var sendKeyboard: ((KeyboardReport) -> Void)?
         private var sendMouse: ((MouseReport) -> Void)?
         private var onRelease: (() -> Void)?
 
         func start(_ hid: HIDInput) {
-            start(sendKeyboard: hid.sendKeyboard, sendMouse: hid.sendMouse, onRelease: {})
+            start(sendKeyboard: hid.sendKeyboard, sendMouse: hid.sendMouse, pacesMotion: hid.pacesMotion, onRelease: {})
         }
 
         func start(
             sendKeyboard: @escaping (KeyboardReport) -> Void,
             sendMouse: @escaping (MouseReport) -> Void,
+            pacesMotion: Bool,
             onRelease: @escaping () -> Void
         ) {
             stop()
@@ -90,6 +92,10 @@
             CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
             NSCursor.hide()
             cursorHidden = true
+            if pacesMotion {
+                pacer = MotionPacer { [weak self] in self?.sendMotion(dx: $0, dy: $1) }
+                pacer?.start()
+            }
             isCapturing = true
             showStatusItem()
         }
@@ -103,6 +109,8 @@
             }
             eventTap = nil
             runLoopSource = nil
+            pacer?.stop()
+            pacer = nil
 
             if cursorHidden {
                 NSCursor.unhide()
@@ -173,8 +181,13 @@
             case .flagsChanged:
                 sendKeyboardReport()
             case let .mouseMove(dx, dy):
-                sendMouse?(MouseReport(buttons: pressedMouseButtons, dX: dx, dY: dy))
+                if let pacer {
+                    pacer.add(dx: dx, dy: dy)
+                } else {
+                    sendMotion(dx: dx, dy: dy)
+                }
             case let .mouseButton(button, isDown):
+                pacer?.flush()
                 if isDown {
                     pressedMouseButtons.insert(button)
                 } else {
@@ -182,9 +195,14 @@
                 }
                 sendMouse?(MouseReport(buttons: pressedMouseButtons))
             case let .scroll(wheel):
+                pacer?.flush()
                 sendMouse?(MouseReport(buttons: pressedMouseButtons, wheel: wheel))
                 sendMouse?(MouseReport(buttons: pressedMouseButtons))
             }
+        }
+
+        private func sendMotion(dx: Int8, dy: Int8) {
+            sendMouse?(MouseReport(buttons: pressedMouseButtons, dX: dx, dY: dy))
         }
 
         private func sendKeyboardReport() {
