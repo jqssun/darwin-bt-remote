@@ -2,6 +2,7 @@
     import AppKit
     import CoreGraphics
     import Foundation
+    import IOKit.hidsystem
 
     @MainActor
     final class DirectInputController: ObservableObject {
@@ -278,12 +279,28 @@
     }
 
     private extension KeyboardModifiers {
+        /// left and right are separate keys to the host: right option is AltGr on Windows and Linux
+        private static let sides: [(mask: Int32, modifier: KeyboardModifiers)] = [
+            (NX_DEVICELCTLKEYMASK, .leftCtrl),
+            (NX_DEVICERCTLKEYMASK, .rightCtrl),
+            (NX_DEVICELSHIFTKEYMASK, .leftShift),
+            (NX_DEVICERSHIFTKEYMASK, .rightShift),
+            (NX_DEVICELALTKEYMASK, .leftAlt),
+            (NX_DEVICERALTKEYMASK, .rightAlt),
+            (NX_DEVICELCMDKEYMASK, .leftGUI),
+            (NX_DEVICERCMDKEYMASK, .rightGUI)
+        ]
+
         init(eventFlags flags: CGEventFlags) {
             self.init()
-            if flags.contains(.maskControl) { insert(.leftCtrl) }
-            if flags.contains(.maskShift) { insert(.leftShift) }
-            if flags.contains(.maskAlternate) { insert(.leftAlt) }
-            if flags.contains(.maskCommand) { insert(.leftGUI) }
+            for side in Self.sides where flags.rawValue & UInt64(side.mask) != 0 {
+                insert(side.modifier)
+            }
+            // events posted by other apps may not say which side
+            if flags.contains(.maskControl), isDisjoint(with: [.leftCtrl, .rightCtrl]) { insert(.leftCtrl) }
+            if flags.contains(.maskShift), isDisjoint(with: [.leftShift, .rightShift]) { insert(.leftShift) }
+            if flags.contains(.maskAlternate), isDisjoint(with: [.leftAlt, .rightAlt]) { insert(.leftAlt) }
+            if flags.contains(.maskCommand), isDisjoint(with: [.leftGUI, .rightGUI]) { insert(.leftGUI) }
         }
     }
 
