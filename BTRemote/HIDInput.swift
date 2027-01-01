@@ -13,6 +13,8 @@ struct HIDInput {
     let isConnected: Bool
     let activeError: String?
     let batteryLevel: UInt8
+    /// link delivers in bursts, so steady motion has to be spread out first
+    let pacesMotion: Bool
 
     func sendMouse(_ report: MouseReport) {
         send(ReportID.mouse.rawValue, report.data)
@@ -90,7 +92,8 @@ extension HIDInput {
                 isActive: classic.isSDPPublished,
                 isConnected: classic.connectedAddress != nil,
                 activeError: classic.lastError,
-                batteryLevel: classic.batteryLevel
+                batteryLevel: classic.batteryLevel,
+                pacesMotion: false
             )
         }
     #else
@@ -103,7 +106,7 @@ extension HIDInput {
     static var unavailable: HIDInput {
         HIDInput(
             send: { _, _ in }, updateBattery: { _ in },
-            isActive: false, isConnected: false, activeError: nil, batteryLevel: 0
+            isActive: false, isConnected: false, activeError: nil, batteryLevel: 0, pacesMotion: false
         )
     }
 
@@ -115,7 +118,8 @@ extension HIDInput {
             isActive: lowEnergy.isHIDServiceAdded,
             isConnected: lowEnergy.connectedCentrals.contains { !lowEnergy.inactiveCentrals.contains($0) } || !central.connected.isEmpty,
             activeError: lowEnergy.lastError ?? central.lastError,
-            batteryLevel: lowEnergy.batteryLevel
+            batteryLevel: lowEnergy.batteryLevel,
+            pacesMotion: true
         )
     }
 }
